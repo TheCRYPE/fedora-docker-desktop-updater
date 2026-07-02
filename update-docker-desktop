@@ -8,7 +8,7 @@
 set -euo pipefail
 
 SCRIPT_PATH=$(realpath "$0" 2>/dev/null || readlink -f "$0")
-SCRIPT_VERSION="1.3.1"
+SCRIPT_VERSION="1.4.0"
 
 # Check if stdout is a terminal for colored output
 if [ -t 1 ]; then
@@ -78,6 +78,7 @@ SELF_UPDATE=true
 FORCE_YES=false
 RUN_SYSCHECK=false
 UNINSTALL=false
+INSTALL_COMPLETIONS=false
 
 show_help() {
     cat << EOF
@@ -94,6 +95,7 @@ Options:
   -y, --yes            Assume yes to all prompts (useful for automation).
   --check-system       Run pre-flight system compatibility checks and exit.
   --uninstall          Uninstall Docker Desktop and clean up all configs/data.
+  --install-completions Install Bash and Zsh tab completions from GitHub.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
   --no-self-update     Skip checking and applying updates to this script itself from GitHub.
@@ -131,6 +133,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --uninstall)
             UNINSTALL=true
+            shift
+            ;;
+        --install-completions)
+            INSTALL_COMPLETIONS=true
             shift
             ;;
         --no-restart)
@@ -266,6 +272,45 @@ uninstall_docker_desktop() {
 
     log_success "Uninstall completed successfully!"
 }
+
+# Install autocompletions from GitHub
+install_completions() {
+    log_info "Installing shell autocompletions..."
+
+    local raw_repo_url="https://raw.githubusercontent.com/TheCRYPE/dnf-docker-desktop-updater/main"
+    
+    # 1. Install Bash completion
+    if command -v bash >/dev/null 2>&1; then
+        local bash_comp_dir="$HOME/.local/share/bash-completion/completions"
+        mkdir -p "$bash_comp_dir"
+        log_info "Downloading Bash completion script..."
+        if curl -f -sSL "$raw_repo_url/completions/update-docker-desktop.bash" -o "$bash_comp_dir/update-docker-desktop"; then
+            log_success "✓ Bash completion installed to $bash_comp_dir/update-docker-desktop"
+        else
+            log_err "Failed to download Bash completion script."
+        fi
+    fi
+
+    # 2. Install Zsh completion
+    if command -v zsh >/dev/null 2>&1; then
+        local zsh_comp_dir="$HOME/.zsh/completions"
+        mkdir -p "$zsh_comp_dir"
+        log_info "Downloading Zsh completion script..."
+        if curl -f -sSL "$raw_repo_url/completions/update-docker-desktop.zsh" -o "$zsh_comp_dir/_update-docker-desktop"; then
+            log_success "✓ Zsh completion installed to $zsh_comp_dir/_update-docker-desktop"
+            log_info "Please ensure the following lines are in your ~/.zshrc file:"
+            echo -e "   fpath=(~/.zsh/completions \$fpath)\n   autoload -U compinit && compinit"
+        else
+            log_err "Failed to download Zsh completion script."
+        fi
+    fi
+}
+
+# Run completions installation if requested
+if [ "$INSTALL_COMPLETIONS" = true ]; then
+    install_completions
+    exit 0
+fi
 
 # Run uninstall if requested
 if [ "$UNINSTALL" = true ]; then

@@ -116,6 +116,42 @@ Add the following line:
 ```
 
 *(Note: We use `--no-restart` in background automated jobs to prevent sudden VM interruptions while you might be actively using Docker containers, or you can omit it if you prefer automatic restarts.)*
+---
+
+## Tab Completions
+
+This repository includes autocompletion scripts for both `bash` and `zsh`.
+
+### Automatic Installation (Recommended)
+
+Simply run the script with the `--install-completions` flag to automatically download and configure autocompletions:
+
+```bash
+update-docker-desktop --install-completions
+```
+
+### Manual Installation
+
+If you prefer to configure completions manually:
+
+#### Bash
+Copy the completion file into your bash completion directory:
+```bash
+sudo cp completions/update-docker-desktop.bash /etc/bash_completion.d/update-docker-desktop
+source ~/.bashrc
+```
+
+#### Zsh
+Copy the completion script into your `$fpath` as `_update-docker-desktop`:
+```bash
+mkdir -p ~/.zsh/completions
+cp completions/update-docker-desktop.zsh ~/.zsh/completions/_update-docker-desktop
+```
+Then add the folder to your `~/.zshrc` (before `compinit` is called):
+```zsh
+fpath=(~/.zsh/completions $fpath)
+autoload -U compinit && compinit
+```
 
 ---
 
