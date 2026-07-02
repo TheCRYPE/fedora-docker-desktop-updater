@@ -8,7 +8,7 @@
 set -euo pipefail
 
 SCRIPT_PATH=$(realpath "$0" 2>/dev/null || readlink -f "$0")
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 
 # Check if stdout is a terminal for colored output
 if [ -t 1 ]; then
@@ -27,11 +27,57 @@ else
     NC=''
 fi
 
+# Set cache and log directories depending on the user executing the script
+if [ "$EUID" -eq 0 ]; then
+    CACHE_DIR="/var/cache/update-docker-desktop"
+    LOG_DIR="/var/log/update-docker-desktop"
+else
+    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/update-docker-desktop"
+    LOG_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/update-docker-desktop"
+fi
+
+ETAG_FILE="$CACHE_DIR/etag"
+LOG_FILE="$LOG_DIR/updater.log"
+
+mkdir -p "$CACHE_DIR"
+mkdir -p "$LOG_DIR"
+
+# Logging helpers
+log_file_append() {
+    # Strip terminal escape codes from log file output
+    local clean_msg
+    clean_msg=$(echo -e "$1" | sed 's/\x1b\[[0-9;]*m//g')
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $clean_msg" >> "$LOG_FILE"
+}
+
+log_info() {
+    echo -e "${BLUE}$1${NC}"
+    log_file_append "$1"
+}
+
+log_success() {
+    echo -e "${GREEN}$1${NC}"
+    log_file_append "$1"
+}
+
+log_warn() {
+    echo -e "${YELLOW}$1${NC}"
+    log_file_append "$1"
+}
+
+log_err() {
+    echo -e "${RED}Error: $1${NC}" >&2
+    log_file_append "ERROR: $1"
+}
+
 # Default options
 FORCE=false
 CHECK_ONLY=false
 RESTART_BEHAVIOR="auto"
 SELF_UPDATE=true
+FORCE_YES=false
+RUN_SYSCHECK=false
+UNINSTALL=false
 
 show_help() {
     cat << EOF
@@ -45,9 +91,14 @@ Options:
   -f, --force          Force download and update, skipping the update check.
   -h, --help           Show this help message and exit.
   -v, --version        Show version information and exit.
+  -y, --yes            Assume yes to all prompts (useful for automation).
+  --check-system       Run pre-flight system compatibility checks and exit.
+  --uninstall          Uninstall Docker Desktop and clean up all configs/data.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
   --no-self-update     Skip checking and applying updates to this script itself from GitHub.
+
+Logs are written to: $LOG_FILE
 EOF
 }
 
@@ -68,6 +119,18 @@ while [[ $# -gt 0 ]]; do
             ;;
         -c|--check)
             CHECK_ONLY=true
+            shift
+            ;;
+        -y|--yes)
+            FORCE_YES=true
+            shift
+            ;;
+        --check-system)
+            RUN_SYSCHECK=true
+            shift
+            ;;
+        --uninstall)
+            UNINSTALL=true
             shift
             ;;
         --no-restart)
@@ -92,14 +155,126 @@ done
 
 # Ensure the system has dnf and rpm installed
 if ! command -v dnf >/dev/null 2>&1 || ! command -v rpm >/dev/null 2>&1; then
-    echo -e "${RED}Error: This script requires 'dnf' and 'rpm' (found on Fedora, RHEL, Rocky Linux, AlmaLinux, etc.).${NC}" >&2
+    log_err "This script requires 'dnf' and 'rpm' (found on Fedora, RHEL, Rocky Linux, AlmaLinux, etc.)."
     exit 1
 fi
 
+# Pre-flight system virtualization checks function
+check_system() {
+    log_info "Running pre-flight system compatibility checks..."
+    local has_errors=false
+
+    # 1. CPU Virtualization check
+    if ! grep -E -q 'vmx|svm' /proc/cpuinfo; then
+        log_err "CPU Virtualization (VT-x/AMD-V) is not supported by your CPU."
+        has_errors=true
+    else
+        log_success "CPU Virtualization supported (VT-x/AMD-V)."
+    fi
+
+    # 2. KVM Device check
+    if [ ! -c /dev/kvm ]; then
+        log_err "KVM module is not loaded. /dev/kvm does not exist."
+        log_info "   Please run: sudo modprobe kvm && sudo modprobe kvm_intel (or kvm_amd)"
+        has_errors=true
+    else
+        log_success "KVM kernel module is loaded."
+        
+        # 3. KVM Permissions check
+        if [ ! -w /dev/kvm ]; then
+            log_warn "Your user ($USER) does not have write access to /dev/kvm."
+            log_info "   You may need to add yourself to the kvm group: sudo usermod -aG kvm $USER"
+        else
+            log_success "User has permissions to access /dev/kvm."
+        fi
+    fi
+
+    # 4. RAM Check
+    if [ -f /proc/meminfo ]; then
+        local mem_total_kb
+        mem_total_kb=$(grep MemTotal /proc/meminfo | awk '{print $2}')
+        local mem_total_gb=$((mem_total_kb / 1024 / 1024))
+        if [ "$mem_total_gb" -lt 4 ]; then
+            log_warn "System has less than 4GB of RAM (${mem_total_gb}GB). Docker Desktop performance may be degraded."
+        else
+            log_success "System RAM is sufficient (${mem_total_gb}GB)."
+        fi
+    fi
+
+    if [ "$has_errors" = true ]; then
+        log_err "System check completed with errors. Docker Desktop may not work properly."
+        return 1
+    else
+        log_success "Pre-flight system checks completed successfully!"
+        return 0
+    fi
+}
+
+# Run system checks standalone if requested
+if [ "$RUN_SYSCHECK" = true ]; then
+    check_system
+    exit $?
+fi
+
+# Clean Uninstall function
+uninstall_docker_desktop() {
+    log_warn "This will uninstall Docker Desktop and delete all container data, VM disks, and configurations."
+    if [ "$FORCE_YES" = false ]; then
+        read -p "Are you sure you want to proceed? (y/N) " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            log_info "Uninstall cancelled."
+            exit 0
+        fi
+    fi
+
+    # 1. Stop service if running
+    if [ "$EUID" -ne 0 ] && systemctl --user is-active --quiet docker-desktop 2>/dev/null; then
+        log_info "Stopping Docker Desktop service..."
+        systemctl --user stop docker-desktop || true
+    fi
+
+    # 2. Kill remaining processes
+    log_info "Killing lingering Docker processes..."
+    PIDS=$(pgrep -u "$USER" -f "docker-desktop\|com.docker.backend" | grep -v "^$$\$" || true)
+    if [ -n "$PIDS" ]; then
+        echo "$PIDS" | xargs -r kill -9 || true
+    fi
+
+    # 3. Remove RPM via DNF
+    log_info "Removing Docker Desktop RPM package..."
+    if [ "$EUID" -eq 0 ]; then
+        dnf remove -y docker-desktop || true
+    else
+        sudo dnf remove -y docker-desktop || true
+    fi
+
+    # 4. Clean up directories
+    log_info "Deleting configuration files, VMs, and data..."
+    rm -rf "$HOME/.docker/desktop"
+    rm -rf "$HOME/.local/share/docker-desktop"
+    rm -f "$HOME/.config/systemd/user/docker-desktop.service"
+    
+    if [ "$EUID" -eq 0 ]; then
+        rm -f /usr/local/bin/com.docker.cli
+    else
+        sudo rm -f /usr/local/bin/com.docker.cli
+    fi
+
+    # Clean ETag cache
+    rm -rf "$CACHE_DIR"
+
+    log_success "Uninstall completed successfully!"
+}
+
+# Run uninstall if requested
+if [ "$UNINSTALL" = true ]; then
+    uninstall_docker_desktop
+    exit 0
+fi
 
 # Self-update function to check for script updates on GitHub
 self_update() {
-    # If this is a re-exec, skip self-update check
     if [ "${UPDATED_REEXEC:-}" = "true" ]; then
         return
     fi
@@ -115,16 +290,16 @@ self_update() {
 
         # Check if remote version is newer than current version
         if [ "$SCRIPT_VERSION" != "$remote_version" ] && [ "$(printf '%s\n%s' "$SCRIPT_VERSION" "$remote_version" | sort -V | head -n1)" = "$SCRIPT_VERSION" ]; then
-            echo -e "${BLUE}A newer version of this updater script is available on GitHub (v$remote_version). Updating...${NC}"
+            log_info "A newer version of this updater script is available on GitHub (v$remote_version). Updating..."
             if [ -w "$SCRIPT_PATH" ]; then
                 cp "$temp_file" "$SCRIPT_PATH"
                 chmod +x "$SCRIPT_PATH"
             else
-                echo -e "${YELLOW}Script is not writable by current user. Requesting sudo...${NC}"
+                log_warn "Script is not writable by current user. Requesting sudo..."
                 sudo cp "$temp_file" "$SCRIPT_PATH"
                 sudo chmod +x "$SCRIPT_PATH"
             fi
-            echo -e "${GREEN}Script updated successfully to v$remote_version. Re-running with original arguments...${NC}"
+            log_success "Script updated successfully to v$remote_version. Re-running with original arguments..."
             rm -f "$temp_file"
             export UPDATED_REEXEC="true"
             exec "$SCRIPT_PATH" "$@"
@@ -133,21 +308,34 @@ self_update() {
     rm -f "$temp_file"
 }
 
+# Check for internet connectivity
+check_connectivity() {
+    if ! curl -f -sI --connect-timeout 3 "https://desktop.docker.com" >/dev/null 2>&1; then
+        return 1
+    fi
+    return 0
+}
+
 # Run self-update check if enabled
 if [ "$SELF_UPDATE" = true ]; then
     self_update "$@"
 fi
 
-# Set cache directories depending on the user executing the script
+# Warn user about user systemd service if running as root
 if [ "$EUID" -eq 0 ]; then
-    CACHE_DIR="/var/cache/update-docker-desktop"
-    echo -e "${YELLOW}Warning: Running as root. User-level systemd service controls (systemctl --user) may not work.${NC}"
-else
-    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/update-docker-desktop"
+    log_warn "Running as root. User-level systemd service controls (systemctl --user) may not work."
 fi
 
-ETAG_FILE="$CACHE_DIR/etag"
-mkdir -p "$CACHE_DIR"
+# Check connection before checking for updates
+if ! check_connectivity; then
+    if [ "$CHECK_ONLY" = true ]; then
+        log_err "Offline: Cannot check for updates."
+        exit 1
+    else
+        log_warn "System is offline or Docker download server is unreachable. Skipping update check."
+        exit 0
+    fi
+fi
 
 # Check if docker-desktop is currently installed
 IS_INSTALLED=true
@@ -161,32 +349,32 @@ if [ -f "$ETAG_FILE" ]; then
     LOCAL_ETAG=$(cat "$ETAG_FILE" | tr -d '\r"' || true)
 fi
 
-echo -e "${BLUE}Checking for Docker Desktop updates...${NC}"
+log_info "Checking for Docker Desktop updates..."
 
 # Query the remote ETag header
 if ! REMOTE_HEADERS=$(curl -sI --connect-timeout 10 'https://desktop.docker.com/linux/main/amd64/docker-desktop-x86_64.rpm'); then
-    echo -e "${RED}Error: Failed to connect to the Docker download server. Please check your internet connection.${NC}" >&2
+    log_err "Failed to connect to the Docker download server. Please check your internet connection."
     exit 1
 fi
 
 REMOTE_ETAG=$(echo "$REMOTE_HEADERS" | grep -i '^etag:' | head -n 1 | awk '{print $2}' | tr -d '\r"' || true)
 
 if [ -z "$REMOTE_ETAG" ]; then
-    echo -e "${YELLOW}Warning: Could not retrieve remote ETag metadata. Continuing update...${NC}"
+    log_warn "Could not retrieve remote ETag metadata. Continuing update..."
 fi
 
 # Check logic for --check flag
 if [ "$CHECK_ONLY" = true ]; then
     if [ "$IS_INSTALLED" = false ]; then
-        echo -e "${YELLOW}Docker Desktop is not installed on this system.${NC}"
+        log_warn "Docker Desktop is not installed on this system."
         exit 2
     fi
     
     if [ -n "$REMOTE_ETAG" ] && [ "$LOCAL_ETAG" = "$REMOTE_ETAG" ]; then
-        echo -e "${GREEN}Docker Desktop is up to date.${NC}"
+        log_success "Docker Desktop is up to date."
         exit 0
     else
-        echo -e "${YELLOW}A new update for Docker Desktop is available!${NC}"
+        log_warn "A new update for Docker Desktop is available!"
         exit 2
     fi
 fi
@@ -195,9 +383,14 @@ fi
 if [ "$FORCE" = false ] && [ "$IS_INSTALLED" = true ]; then
     if [ -n "$REMOTE_ETAG" ] && [ "$LOCAL_ETAG" = "$REMOTE_ETAG" ]; then
         INSTALLED_VER=$(rpm -q --queryformat '%{VERSION}' docker-desktop)
-        echo -e "${GREEN}Docker Desktop is already up to date (version: $INSTALLED_VER).${NC}"
+        log_success "Docker Desktop is already up to date (version: $INSTALLED_VER)."
         exit 0
     fi
+fi
+
+# Run pre-flight compatibility check automatically before downloading updates
+if [ "$IS_INSTALLED" = false ]; then
+    check_system || true
 fi
 
 # 2. Stop Docker Desktop if running
@@ -205,26 +398,26 @@ WAS_ACTIVE=false
 if [ "$IS_INSTALLED" = true ]; then
     if [ "$EUID" -ne 0 ]; then
         if systemctl --user is-active --quiet docker-desktop 2>/dev/null; then
-            echo -e "${BLUE}Stopping Docker Desktop service...${NC}"
+            log_info "Stopping Docker Desktop service..."
             systemctl --user stop docker-desktop
             WAS_ACTIVE=true
         fi
     fi
     
-    echo -e "${BLUE}Ensuring all Docker processes are stopped...${NC}"
+    log_info "Ensuring all Docker processes are stopped..."
     PIDS=$(pgrep -u "$USER" -f "docker-desktop\|com.docker.backend" | grep -v "^$$\$" || true)
     if [ -n "$PIDS" ]; then
-        echo -e "${YELLOW}Force killing lingering Docker processes for user $USER...${NC}"
+        log_warn "Force killing lingering Docker processes for user $USER..."
         echo "$PIDS" | xargs -r kill -9
     fi
     
     WAIT_COUNT=0
     while pgrep -u "$USER" -f "com.docker.backend" > /dev/null; do
         if [ "$WAIT_COUNT" -gt 10 ]; then
-            echo -e "${YELLOW}Warning: Backend process did not exit in 10 seconds. Proceeding anyway...${NC}"
+            log_warn "Backend process did not exit in 10 seconds. Proceeding anyway..."
             break
         fi
-        echo "Waiting for backend to exit..."
+        log_info "Waiting for backend to exit..."
         sleep 1
         WAIT_COUNT=$((WAIT_COUNT + 1))
     done
@@ -233,21 +426,21 @@ fi
 # 3. Download and Update
 TMPDIR=$(mktemp -d)
 cleanup() {
-    echo "Cleaning up temporary files..."
+    log_info "Cleaning up temporary files..."
     rm -rf "$TMPDIR"
 }
 trap cleanup EXIT
 
 cd "$TMPDIR"
 
-echo -e "${BLUE}Downloading latest Docker Desktop RPM...${NC}"
+log_info "Downloading latest Docker Desktop RPM..."
 if [ -t 1 ]; then
     curl -L -# 'https://desktop.docker.com/linux/main/amd64/docker-desktop-x86_64.rpm' -o docker-desktop-x86_64.rpm
 else
     curl -sL 'https://desktop.docker.com/linux/main/amd64/docker-desktop-x86_64.rpm' -o docker-desktop-x86_64.rpm
 fi
 
-echo -e "${BLUE}Installing/Updating Docker Desktop...${NC}"
+log_info "Installing/Updating Docker Desktop..."
 if [ "$EUID" -eq 0 ]; then
     dnf install -y ./docker-desktop-x86_64.rpm
 else
@@ -262,12 +455,12 @@ fi
 # 4. Restart service if requested/auto
 if [ "$RESTART_BEHAVIOR" = "always" ] || { [ "$RESTART_BEHAVIOR" = "auto" ] && [ "$WAS_ACTIVE" = true ]; }; then
     if [ "$EUID" -eq 0 ]; then
-        echo -e "${YELLOW}Skipping automatic service restart: cannot restart --user systemd services as root.${NC}"
+        log_warn "Skipping automatic service restart: cannot restart --user systemd services as root."
     else
-        echo -e "${BLUE}Restarting Docker Desktop service...${NC}"
+        log_info "Restarting Docker Desktop service..."
         systemctl --user start docker-desktop
     fi
 fi
 
 NEW_VERSION=$(rpm -q --queryformat '%{VERSION}' docker-desktop || echo "unknown")
-echo -e "${GREEN}Update complete! Docker Desktop is now at version $NEW_VERSION.${NC}"
+log_success "Update complete! Docker Desktop is now at version $NEW_VERSION."

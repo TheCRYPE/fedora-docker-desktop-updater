@@ -15,7 +15,11 @@ This bash script automates that entire process safely, checking if a new version
 - 🔄 **Smart Service Restart**: Detects if the `docker-desktop` systemd user service is currently running. If it is, the script gracefully stops it before the update and restarts it once the installation finishes.
 - ⚙️ **Lingering Process Cleanup**: Force-kills hung `com.docker.backend` and related processes to prevent DNF installation locks or runtime issues.
 - 🔄 **Self Updater**: Automatically checks if a new version of the updater script is available on GitHub and updates itself before executing (can be bypassed with `--no-self-update`).
-- 🛠️ **CLI Flags**: Support for update checking, forced re-installations, help displays, and custom service-restart behaviors.
+- 🧹 **Clean Uninstaller (`--uninstall`)**: Completely removes the Docker Desktop RPM, cleans up systemd service configuration, and deletes config/data directories and VMs.
+- 🩺 **System Pre-flight Checks (`--check-system`)**: Checks KVM/nested virtualization kernel modules, user permissions for `/dev/kvm`, and total system RAM to ensure compatibility.
+- 📝 **File Logging**: Automatically logs all update status details to a local log file (`~/.local/state/update-docker-desktop/updater.log`), stripping terminal escape codes.
+- 🌐 **Offline Protection**: Gracefully detects if the system is offline and skips the update checks cleanly without interrupting running services.
+- 🛠️ **CLI Flags**: Support for update checking, forced updates, help screens, uninstalls, virtualization diagnostics, and custom service-restart behaviors.
 - 🔒 **User/Root Safety**: Handles execution as both a normal user (requesting `sudo` only for DNF installation) and as root (adjusting cache directory paths and skipping user-level systemd restarts with a warning).
 
 ---
@@ -72,6 +76,9 @@ Options:
   -f, --force          Force download and update, skipping the update check.
   -h, --help           Show this help message and exit.
   -v, --version        Show version information and exit.
+  -y, --yes            Assume yes to all prompts (useful for automation).
+  --check-system       Run pre-flight system compatibility checks and exit.
+  --uninstall          Uninstall Docker Desktop and clean up all configs/data.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
   --no-self-update     Skip checking and applying updates to this script itself from GitHub.
