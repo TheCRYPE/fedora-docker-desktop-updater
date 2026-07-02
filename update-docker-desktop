@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# update-docker-desktop - Automatic updater for Docker Desktop on Fedora
+# update-docker-desktop - Automatic updater for Docker Desktop on DNF-based Linux (Fedora, RHEL, Rocky, Alma)
 #
 # Repository: https://github.com/TheCRYPE/fedora-docker-desktop-updater
 # License: MIT
@@ -37,7 +37,7 @@ show_help() {
     cat << EOF
 Usage: $(basename "$0") [OPTIONS]
 
-Updater script for Docker Desktop on Fedora.
+Updater script for Docker Desktop on DNF-based Linux (Fedora, RHEL, Rocky, Alma, etc.).
 
 Options:
   -c, --check          Check if a new version is available without updating.
@@ -84,6 +84,13 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+# Ensure the system has dnf and rpm installed
+if ! command -v dnf >/dev/null 2>&1 || ! command -v rpm >/dev/null 2>&1; then
+    echo -e "${RED}Error: This script requires 'dnf' and 'rpm' (found on Fedora, RHEL, Rocky Linux, AlmaLinux, etc.).${NC}" >&2
+    exit 1
+fi
+
 
 # Self-update function to check for script updates on GitHub
 self_update() {

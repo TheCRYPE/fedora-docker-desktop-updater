@@ -1,9 +1,9 @@
-# Fedora Docker Desktop Updater
+# DNF Docker Desktop Updater
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Bash Shell](https://img.shields.io/badge/shell-bash-blue.svg)](https://www.gnu.org/software/bash/)
 
-Docker Desktop for Linux on Fedora does not currently have an official DNF repository. To update it, users must manually visit the download page, download the large (~400MB) RPM package, and run `dnf install` on it.
+Docker Desktop for Linux on DNF-based distributions (Fedora, RHEL, Rocky Linux, AlmaLinux, CentOS Stream, etc.) does not have an official DNF repository. To update it, users must manually download the large (~400MB) RPM package and run `dnf install` on it.
 
 This bash script automates that entire process safely, checking if a new version is actually available before downloading, handling process stopping/starting, and providing standard CLI flags.
 
