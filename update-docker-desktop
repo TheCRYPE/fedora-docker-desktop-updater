@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+#
+# update-docker-desktop - Automatic updater for Docker Desktop on Fedora
+#
+# Repository: https://github.com/TheCRYPE/fedora-docker-desktop-updater
+# License: MIT
+
+set -euo pipefail
+
+SCRIPT_PATH=$(realpath "$0" 2>/dev/null || readlink -f "$0")
+SCRIPT_VERSION="1.1.0"
+
+# Check if stdout is a terminal for colored output
+if [ -t 1 ]; then
+    RED='\033[0;31m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[0;33m'
+    BLUE='\033[0;34m'
+    BOLD='\033[1m'
+    NC='\033[0m' # No Color
+else
+    RED=''
+    GREEN=''
+    YELLOW=''
+    BLUE=''
+    BOLD=''
+    NC=''
+fi
+
+# Default options
+FORCE=false
+CHECK_ONLY=false
+RESTART_BEHAVIOR="auto"
+SELF_UPDATE=true
+
+show_help() {
+    cat << EOF
+Usage: $(basename "$0") [OPTIONS]
+
+Updater script for Docker Desktop on Fedora.
+
+Options:
+  -c, --check          Check if a new version is available without updating.
+                       Exits with 0 if up to date, 2 if an update is available.
+  -f, --force          Force download and update, skipping the update check.
+  -h, --help           Show this help message and exit.
+  --no-restart         Do not restart Docker Desktop after the update.
+  --restart            Force restart Docker Desktop after the update, even if it wasn't running.
+  --no-self-update     Skip checking and applying updates to this script itself from GitHub.
+EOF
+}
+
+# Parse command line options
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
+        -f|--force)
+            FORCE=true
+            shift
+            ;;
+        -c|--check)
+            CHECK_ONLY=true
+            shift
+            ;;
+        --no-restart)
+            RESTART_BEHAVIOR="never"
+            shift
+            ;;
+        --restart)
+            RESTART_BEHAVIOR="always"
+            shift
+            ;;
+        --no-self-update)
+            SELF_UPDATE=false
+            shift
+            ;;
+        *)
+            echo -e "${RED}Error: Unknown option $1${NC}" >&2
+            show_help >&2
+            exit 1
+            ;;
+    esac
+done
+
+# Self-update function to check for script updates on GitHub
+self_update() {
+    # If this is a re-exec, skip self-update check
+    if [ "${UPDATED_REEXEC:-}" = "true" ]; then
+        return
+    fi
+
+    local remote_url="https://raw.githubusercontent.com/TheCRYPE/fedora-docker-desktop-updater/main/update-docker-desktop"
+    local temp_file
+    temp_file=$(mktemp)
+
+    if curl -f -sSL --connect-timeout 4 "$remote_url" -o "$temp_file"; then
+        local remote_version
+        remote_version=$(grep -m1 '^SCRIPT_VERSION=' "$temp_file" | cut -d'"' -f2 || true)
+        remote_version=${remote_version:-1.0.0}
+
+        # Check if remote version is newer than current version
+        if [ "$SCRIPT_VERSION" != "$remote_version" ] && [ "$(printf '%s\n%s' "$SCRIPT_VERSION" "$remote_version" | sort -V | head -n1)" = "$SCRIPT_VERSION" ]; then
+            echo -e "${BLUE}A newer version of this updater script is available on GitHub (v$remote_version). Updating...${NC}"
+            if [ -w "$SCRIPT_PATH" ]; then
+                cp "$temp_file" "$SCRIPT_PATH"
+                chmod +x "$SCRIPT_PATH"
+            else
+                echo -e "${YELLOW}Script is not writable by current user. Requesting sudo...${NC}"
+                sudo cp "$temp_file" "$SCRIPT_PATH"
+                sudo chmod +x "$SCRIPT_PATH"
+            fi
+            echo -e "${GREEN}Script updated successfully to v$remote_version. Re-running with original arguments...${NC}"
+            rm -f "$temp_file"
+            export UPDATED_REEXEC="true"
+            exec "$SCRIPT_PATH" "$@"
+        fi
+    fi
+    rm -f "$temp_file"
+}
+
+# Run self-update check if enabled
+if [ "$SELF_UPDATE" = true ]; then
+    self_update "$@"
+fi
+
+# Set cache directories depending on the user executing the script
+if [ "$EUID" -eq 0 ]; then
+    CACHE_DIR="/var/cache/update-docker-desktop"
+    echo -e "${YELLOW}Warning: Running as root. User-level systemd service controls (systemctl --user) may not work.${NC}"
+else
+    CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/update-docker-desktop"
+fi
+
+ETAG_FILE="$CACHE_DIR/etag"
+mkdir -p "$CACHE_DIR"
+
+# Check if docker-desktop is currently installed
+IS_INSTALLED=true
+if ! rpm -q docker-desktop >/dev/null 2>&1; then
+    IS_INSTALLED=false
+fi
+
+# Retrieve local cached ETag if available
+LOCAL_ETAG=""
+if [ -f "$ETAG_FILE" ]; then
+    LOCAL_ETAG=$(cat "$ETAG_FILE" | tr -d '\r"' || true)
+fi
+
+echo -e "${BLUE}Checking for Docker Desktop updates...${NC}"
+
+# Query the remote ETag header
+if ! REMOTE_HEADERS=$(curl -sI --connect-timeout 10 'https://desktop.docker.com/linux/main/amd64/docker-desktop-x86_64.rpm'); then
+    echo -e "${RED}Error: Failed to connect to the Docker download server. Please check your internet connection.${NC}" >&2
+    exit 1
+fi
+
+REMOTE_ETAG=$(echo "$REMOTE_HEADERS" | grep -i '^etag:' | head -n 1 | awk '{print $2}' | tr -d '\r"' || true)
+
+if [ -z "$REMOTE_ETAG" ]; then
+    echo -e "${YELLOW}Warning: Could not retrieve remote ETag metadata. Continuing update...${NC}"
+fi
+
+# Check logic for --check flag
+if [ "$CHECK_ONLY" = true ]; then
+    if [ "$IS_INSTALLED" = false ]; then
+        echo -e "${YELLOW}Docker Desktop is not installed on this system.${NC}"
+        exit 2
+    fi
+    
+    if [ -n "$REMOTE_ETAG" ] && [ "$LOCAL_ETAG" = "$REMOTE_ETAG" ]; then
+        echo -e "${GREEN}Docker Desktop is up to date.${NC}"
+        exit 0
+    else
+        echo -e "${YELLOW}A new update for Docker Desktop is available!${NC}"
+        exit 2
+    fi
+fi
+
+# Skip download and installation if ETag matches and it is installed
+if [ "$FORCE" = false ] && [ "$IS_INSTALLED" = true ]; then
+    if [ -n "$REMOTE_ETAG" ] && [ "$LOCAL_ETAG" = "$REMOTE_ETAG" ]; then
+        INSTALLED_VER=$(rpm -q --queryformat '%{VERSION}' docker-desktop)
+        echo -e "${GREEN}Docker Desktop is already up to date (version: $INSTALLED_VER).${NC}"
+        exit 0
+    fi
+fi
+
+# 2. Stop Docker Desktop if running
+WAS_ACTIVE=false
+if [ "$IS_INSTALLED" = true ]; then
+    if [ "$EUID" -ne 0 ]; then
+        if systemctl --user is-active --quiet docker-desktop 2>/dev/null; then
+            echo -e "${BLUE}Stopping Docker Desktop service...${NC}"
+            systemctl --user stop docker-desktop
+            WAS_ACTIVE=true
+        fi
+    fi
+    
+    echo -e "${BLUE}Ensuring all Docker processes are stopped...${NC}"
+    PIDS=$(pgrep -u "$USER" -f "docker-desktop\|com.docker.backend" | grep -v "^$$\$" || true)
+    if [ -n "$PIDS" ]; then
+        echo -e "${YELLOW}Force killing lingering Docker processes for user $USER...${NC}"
+        echo "$PIDS" | xargs -r kill -9
+    fi
+    
+    WAIT_COUNT=0
+    while pgrep -u "$USER" -f "com.docker.backend" > /dev/null; do
+        if [ "$WAIT_COUNT" -gt 10 ]; then
+            echo -e "${YELLOW}Warning: Backend process did not exit in 10 seconds. Proceeding anyway...${NC}"
+            break
+        fi
+        echo "Waiting for backend to exit..."
+        sleep 1
+        WAIT_COUNT=$((WAIT_COUNT + 1))
+    done
+fi
+
+# 3. Download and Update
+TMPDIR=$(mktemp -d)
+cleanup() {
+    echo "Cleaning up temporary files..."
+    rm -rf "$TMPDIR"
+}
+trap cleanup EXIT
+
+cd "$TMPDIR"
+
+echo -e "${BLUE}Downloading latest Docker Desktop RPM...${NC}"
+if [ -t 1 ]; then
+    curl -L -# 'https://desktop.docker.com/linux/main/amd64/docker-desktop-x86_64.rpm' -o docker-desktop-x86_64.rpm
+else
+    curl -sL 'https://desktop.docker.com/linux/main/amd64/docker-desktop-x86_64.rpm' -o docker-desktop-x86_64.rpm
+fi
+
+echo -e "${BLUE}Installing/Updating Docker Desktop...${NC}"
+if [ "$EUID" -eq 0 ]; then
+    dnf install -y ./docker-desktop-x86_64.rpm
+else
+    sudo dnf install -y ./docker-desktop-x86_64.rpm
+fi
+
+# Write ETag after successful installation
+if [ -n "$REMOTE_ETAG" ]; then
+    echo "$REMOTE_ETAG" > "$ETAG_FILE"
+fi
+
+# 4. Restart service if requested/auto
+if [ "$RESTART_BEHAVIOR" = "always" ] || { [ "$RESTART_BEHAVIOR" = "auto" ] && [ "$WAS_ACTIVE" = true ]; }; then
+    if [ "$EUID" -eq 0 ]; then
+        echo -e "${YELLOW}Skipping automatic service restart: cannot restart --user systemd services as root.${NC}"
+    else
+        echo -e "${BLUE}Restarting Docker Desktop service...${NC}"
+        systemctl --user start docker-desktop
+    fi
+fi
+
+NEW_VERSION=$(rpm -q --queryformat '%{VERSION}' docker-desktop || echo "unknown")
+echo -e "${GREEN}Update complete! Docker Desktop is now at version $NEW_VERSION.${NC}"
