@@ -8,7 +8,7 @@
 set -euo pipefail
 
 SCRIPT_PATH=$(realpath "$0" 2>/dev/null || readlink -f "$0")
-SCRIPT_VERSION="1.4.0"
+SCRIPT_VERSION="1.5.0"
 
 # Check if stdout is a terminal for colored output
 if [ -t 1 ]; then
@@ -79,6 +79,7 @@ FORCE_YES=false
 RUN_SYSCHECK=false
 UNINSTALL=false
 INSTALL_COMPLETIONS=false
+UNINSTALL_SCRIPT=false
 
 show_help() {
     cat << EOF
@@ -95,6 +96,7 @@ Options:
   -y, --yes            Assume yes to all prompts (useful for automation).
   --check-system       Run pre-flight system compatibility checks and exit.
   --uninstall          Uninstall Docker Desktop and clean up all configs/data.
+  --uninstall-script   Uninstall this update script, completions, cache, and logs from the system.
   --install-completions Install Bash and Zsh tab completions from GitHub.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
@@ -137,6 +139,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --install-completions)
             INSTALL_COMPLETIONS=true
+            shift
+            ;;
+        --uninstall-script)
+            UNINSTALL_SCRIPT=true
             shift
             ;;
         --no-restart)
@@ -309,6 +315,48 @@ install_completions() {
 # Run completions installation if requested
 if [ "$INSTALL_COMPLETIONS" = true ]; then
     install_completions
+    exit 0
+fi
+
+# Clean Uninstall update script itself
+uninstall_script() {
+    log_warn "This will remove the update-docker-desktop script, cache, logs, and shell completions from your system."
+    if [ "$FORCE_YES" = false ]; then
+        read -p "Are you sure you want to proceed? (y/N) " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            log_info "Uninstall cancelled."
+            exit 0
+        fi
+    fi
+
+    log_info "Removing cache files..."
+    rm -rf "$CACHE_DIR"
+
+    log_info "Removing autocomplete files..."
+    rm -f "$HOME/.local/share/bash-completion/completions/update-docker-desktop"
+    if [ "$EUID" -eq 0 ]; then
+        rm -f "/etc/bash_completion.d/update-docker-desktop"
+    else
+        sudo rm -f "/etc/bash_completion.d/update-docker-desktop" || true
+    fi
+    rm -f "$HOME/.zsh/completions/_update-docker-desktop"
+
+    log_info "Removing script file..."
+    if [ -w "$SCRIPT_PATH" ]; then
+        rm -f "$SCRIPT_PATH"
+    else
+        log_warn "Script is not writable. Requesting sudo to remove..."
+        sudo rm -f "$SCRIPT_PATH"
+    fi
+
+    log_success "Script and all associated configuration files removed successfully!"
+    rm -rf "$LOG_DIR"
+}
+
+# Run script uninstall if requested
+if [ "$UNINSTALL_SCRIPT" = true ]; then
+    uninstall_script
     exit 0
 fi
 

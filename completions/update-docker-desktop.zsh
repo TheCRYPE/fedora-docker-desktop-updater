@@ -15,6 +15,8 @@ _update_docker_desktop() {
         '--yes[Assume yes to all prompts]'
         '--check-system[Run pre-flight system compatibility checks]'
         '--uninstall[Uninstall Docker Desktop and clean all configs/data]'
+        '--uninstall-script[Uninstall this update script, completions, cache, and logs]'
+        '--install-completions[Install Bash and Zsh tab completions from GitHub]'
         '--no-restart[Do not restart Docker Desktop after the update]'
         '--restart[Force restart Docker Desktop after the update]'
         '--no-self-update[Skip checking and updating this script from GitHub]'

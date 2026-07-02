@@ -79,6 +79,7 @@ Options:
   -y, --yes            Assume yes to all prompts (useful for automation).
   --check-system       Run pre-flight system compatibility checks and exit.
   --uninstall          Uninstall Docker Desktop and clean up all configs/data.
+  --uninstall-script   Uninstall this update script, completions, cache, and logs from the system.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
   --no-self-update     Skip checking and applying updates to this script itself from GitHub.
@@ -151,6 +152,21 @@ Then add the folder to your `~/.zshrc` (before `compinit` is called):
 ```zsh
 fpath=(~/.zsh/completions $fpath)
 autoload -U compinit && compinit
+```
+---
+
+## Uninstalling the Updater Script
+
+To completely remove the updater script, completions, cache files, and logs from your system, run:
+
+```bash
+update-docker-desktop --uninstall-script
+```
+
+To skip the interactive confirmation prompt (e.g. in scripts):
+
+```bash
+update-docker-desktop --uninstall-script --yes
 ```
 
 ---
