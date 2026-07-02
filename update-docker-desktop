@@ -310,7 +310,7 @@ self_update() {
 
 # Check for internet connectivity
 check_connectivity() {
-    if ! curl -f -sI --connect-timeout 3 "https://desktop.docker.com" >/dev/null 2>&1; then
+    if ! curl -f -sI --connect-timeout 3 "https://desktop.docker.com/linux/main/amd64/docker-desktop-x86_64.rpm" >/dev/null 2>&1; then
         return 1
     fi
     return 0
