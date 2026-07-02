@@ -64,13 +64,14 @@ update-docker-desktop
 ```text
 Usage: update-docker-desktop [OPTIONS]
 
-Updater script for Docker Desktop on Fedora.
+Updater script for Docker Desktop on DNF-based Linux (Fedora, RHEL, Rocky, Alma, etc.).
 
 Options:
   -c, --check          Check if a new version is available without updating.
                        Exits with 0 if up to date, 2 if an update is available.
   -f, --force          Force download and update, skipping the update check.
   -h, --help           Show this help message and exit.
+  -v, --version        Show version information and exit.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
   --no-self-update     Skip checking and applying updates to this script itself from GitHub.

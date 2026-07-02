@@ -44,6 +44,7 @@ Options:
                        Exits with 0 if up to date, 2 if an update is available.
   -f, --force          Force download and update, skipping the update check.
   -h, --help           Show this help message and exit.
+  -v, --version        Show version information and exit.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
   --no-self-update     Skip checking and applying updates to this script itself from GitHub.
@@ -55,6 +56,10 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         -h|--help)
             show_help
+            exit 0
+            ;;
+        -v|--version)
+            echo "update-docker-desktop v$SCRIPT_VERSION"
             exit 0
             ;;
         -f|--force)
