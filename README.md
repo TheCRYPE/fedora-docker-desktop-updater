@@ -31,7 +31,7 @@ Install the script to your local user binary directory. This is recommended sinc
 mkdir -p ~/.local/bin
 
 # 2. Download the script
-curl -sSL https://raw.githubusercontent.com/TheCRYPE/fedora-docker-desktop-updater/main/update-docker-desktop -o ~/.local/bin/update-docker-desktop
+curl -sSL https://raw.githubusercontent.com/TheCRYPE/dnf-docker-desktop-updater/main/update-docker-desktop -o ~/.local/bin/update-docker-desktop
 
 # 3. Make it executable
 chmod +x ~/.local/bin/update-docker-desktop
@@ -43,7 +43,7 @@ chmod +x ~/.local/bin/update-docker-desktop
 
 ```bash
 # 1. Download to /usr/local/bin
-sudo curl -sSL https://raw.githubusercontent.com/TheCRYPE/fedora-docker-desktop-updater/main/update-docker-desktop -o /usr/local/bin/update-docker-desktop
+sudo curl -sSL https://raw.githubusercontent.com/TheCRYPE/dnf-docker-desktop-updater/main/update-docker-desktop -o /usr/local/bin/update-docker-desktop
 
 # 2. Make it executable
 sudo chmod +x /usr/local/bin/update-docker-desktop

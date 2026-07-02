@@ -2,7 +2,7 @@
 #
 # update-docker-desktop - Automatic updater for Docker Desktop on DNF-based Linux (Fedora, RHEL, Rocky, Alma)
 #
-# Repository: https://github.com/TheCRYPE/fedora-docker-desktop-updater
+# Repository: https://github.com/TheCRYPE/dnf-docker-desktop-updater
 # License: MIT
 
 set -euo pipefail
@@ -99,7 +99,7 @@ self_update() {
         return
     fi
 
-    local remote_url="https://raw.githubusercontent.com/TheCRYPE/fedora-docker-desktop-updater/main/update-docker-desktop"
+    local remote_url="https://raw.githubusercontent.com/TheCRYPE/dnf-docker-desktop-updater/main/update-docker-desktop"
     local temp_file
     temp_file=$(mktemp)
 
