@@ -12,7 +12,8 @@ This bash script automates that entire process safely, checking if a new version
 ## Features
 
 - ⚡ **Bandwidth Friendly (ETag Caching)**: Performs a lightweight `HEAD` request to check if the remote installer has changed since the last update. Avoids downloading the ~400MB RPM if you are already up to date.
-- 🔄 **Smart Service Restart**: Detects if the `docker-desktop` systemd user service is currently running. If it is, the script gracefully stops it before the update and restarts it once the installation finishes.
+- 🔄 **Smart Service Restart**: Accurately tracks if Docker Desktop was open or closed prior to the update. If Docker Desktop was open (via systemd or GUI/backend processes), it is automatically reopened after updating. If it was closed, it remains closed.
+- ⌨️ **Automatic Tab Completions**: Automatically configures Bash and Zsh autocompletions out-of-the-box upon script execution.
 - ⚙️ **Lingering Process Cleanup**: Force-kills hung `com.docker.backend` and related processes to prevent DNF installation locks or runtime issues.
 - 🔄 **Self Updater**: Automatically checks if a new version of the updater script is available on GitHub and updates itself before executing (can be bypassed with `--no-self-update`).
 - 🧹 **Clean Uninstaller (`--uninstall`)**: Completely removes the Docker Desktop RPM, cleans up systemd service configuration, and deletes config/data directories and VMs.
@@ -80,6 +81,7 @@ Options:
   --check-system       Run pre-flight system compatibility checks and exit.
   --uninstall          Uninstall Docker Desktop and clean up all configs/data.
   --uninstall-script   Uninstall this update script, completions, cache, and logs from the system.
+  --install-completions Install Bash and Zsh tab completions.
   --no-restart         Do not restart Docker Desktop after the update.
   --restart            Force restart Docker Desktop after the update, even if it wasn't running.
   --no-self-update     Skip checking and applying updates to this script itself from GitHub.
@@ -121,11 +123,9 @@ Add the following line:
 
 ## Tab Completions
 
-This repository includes autocompletion scripts for both `bash` and `zsh`.
+Tab completions for both `bash` and `zsh` are **automatically configured out-of-the-box** whenever `update-docker-desktop` executes.
 
-### Automatic Installation (Recommended)
-
-Simply run the script with the `--install-completions` flag to automatically download and configure autocompletions:
+If you ever need to explicitly reinstall or refresh autocompletions, simply run:
 
 ```bash
 update-docker-desktop --install-completions

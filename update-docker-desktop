@@ -8,7 +8,7 @@
 set -euo pipefail
 
 SCRIPT_PATH=$(realpath "$0" 2>/dev/null || readlink -f "$0")
-SCRIPT_VERSION="1.5.0"
+SCRIPT_VERSION="1.6.0"
 
 # Check if stdout is a terminal for colored output
 if [ -t 1 ]; then
@@ -279,42 +279,82 @@ uninstall_docker_desktop() {
     log_success "Uninstall completed successfully!"
 }
 
-# Install autocompletions from GitHub
+# Install autocompletions locally (embedded for offline & auto-install support)
 install_completions() {
-    log_info "Installing shell autocompletions..."
+    local verbose="${1:-true}"
+    [ "$verbose" = "true" ] && log_info "Installing shell autocompletions..."
 
-    local raw_repo_url="https://raw.githubusercontent.com/TheCRYPE/dnf-docker-desktop-updater/main"
-    
     # 1. Install Bash completion
     if command -v bash >/dev/null 2>&1; then
         local bash_comp_dir="$HOME/.local/share/bash-completion/completions"
         mkdir -p "$bash_comp_dir"
-        log_info "Downloading Bash completion script..."
-        if curl -f -sSL "$raw_repo_url/completions/update-docker-desktop.bash" -o "$bash_comp_dir/update-docker-desktop"; then
-            log_success "✓ Bash completion installed to $bash_comp_dir/update-docker-desktop"
-        else
-            log_err "Failed to download Bash completion script."
-        fi
+        cat << 'EOF' > "$bash_comp_dir/update-docker-desktop"
+# update-docker-desktop bash completion
+
+_update_docker_desktop() {
+    local cur prev opts
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+    opts="-c --check -f --force -h --help -v --version -y --yes --check-system --uninstall --uninstall-script --install-completions --no-restart --restart --no-self-update"
+
+    if [[ ${cur} == -* ]] ; then
+        COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
+        return 0
+    fi
+}
+complete -F _update_docker_desktop update-docker-desktop
+EOF
+        [ "$verbose" = "true" ] && log_success "✓ Bash completion installed to $bash_comp_dir/update-docker-desktop"
     fi
 
     # 2. Install Zsh completion
     if command -v zsh >/dev/null 2>&1; then
         local zsh_comp_dir="$HOME/.zsh/completions"
         mkdir -p "$zsh_comp_dir"
-        log_info "Downloading Zsh completion script..."
-        if curl -f -sSL "$raw_repo_url/completions/update-docker-desktop.zsh" -o "$zsh_comp_dir/_update-docker-desktop"; then
-            log_success "✓ Zsh completion installed to $zsh_comp_dir/_update-docker-desktop"
+        cat << 'EOF' > "$zsh_comp_dir/_update-docker-desktop"
+#compdef update-docker-desktop
+
+_update_docker_desktop() {
+    local -a opts
+    opts=(
+        '-c[Check if a new version is available without updating]'
+        '--check[Check if a new version is available without updating]'
+        '-f[Force download and update, skipping the check]'
+        '--force[Force download and update, skipping the check]'
+        '-h[Show help message and exit]'
+        '--help[Show help message and exit]'
+        '-v[Show version information and exit]'
+        '--version[Show version information and exit]'
+        '-y[Assume yes to all prompts]'
+        '--yes[Assume yes to all prompts]'
+        '--check-system[Run pre-flight system compatibility checks]'
+        '--uninstall[Uninstall Docker Desktop and clean all configs/data]'
+        '--uninstall-script[Uninstall this update script, completions, cache, and logs]'
+        '--install-completions[Install Bash and Zsh tab completions from GitHub]'
+        '--no-restart[Do not restart Docker Desktop after the update]'
+        '--restart[Force restart Docker Desktop after the update]'
+        '--no-self-update[Skip checking and updating this script from GitHub]'
+    )
+    _arguments : $opts
+}
+
+_update_docker_desktop "$@"
+EOF
+        [ "$verbose" = "true" ] && log_success "✓ Zsh completion installed to $zsh_comp_dir/_update-docker-desktop"
+        if [ "$verbose" = "true" ]; then
             log_info "Please ensure the following lines are in your ~/.zshrc file:"
             echo -e "   fpath=(~/.zsh/completions \$fpath)\n   autoload -U compinit && compinit"
-        else
-            log_err "Failed to download Zsh completion script."
         fi
     fi
 }
 
-# Run completions installation if requested
+# Automatically install/ensure autocompletions exist on every execution
+install_completions false
+
+# Run completions installation explicitly if requested
 if [ "$INSTALL_COMPLETIONS" = true ]; then
-    install_completions
+    install_completions true
     exit 0
 fi
 
@@ -489,31 +529,43 @@ fi
 # 2. Stop Docker Desktop if running
 WAS_ACTIVE=false
 if [ "$IS_INSTALLED" = true ]; then
-    if [ "$EUID" -ne 0 ]; then
-        if systemctl --user is-active --quiet docker-desktop 2>/dev/null; then
+    # Check if systemd user service is active OR if any docker-desktop processes are currently running
+    if [ "$EUID" -ne 0 ] && systemctl --user is-active --quiet docker-desktop 2>/dev/null; then
+        WAS_ACTIVE=true
+    fi
+
+    RUNNING_PIDS=$(pgrep -u "$USER" -f "docker-desktop\|com.docker.backend" | grep -v "^$$\$" || true)
+    if [ -n "$RUNNING_PIDS" ]; then
+        WAS_ACTIVE=true
+    fi
+
+    if [ "$WAS_ACTIVE" = true ]; then
+        log_info "Docker Desktop is currently running. Stopping Docker Desktop for update..."
+        if [ "$EUID" -ne 0 ] && systemctl --user is-active --quiet docker-desktop 2>/dev/null; then
             log_info "Stopping Docker Desktop service..."
-            systemctl --user stop docker-desktop
-            WAS_ACTIVE=true
+            systemctl --user stop docker-desktop || true
         fi
-    fi
-    
-    log_info "Ensuring all Docker processes are stopped..."
-    PIDS=$(pgrep -u "$USER" -f "docker-desktop\|com.docker.backend" | grep -v "^$$\$" || true)
-    if [ -n "$PIDS" ]; then
-        log_warn "Force killing lingering Docker processes for user $USER..."
-        echo "$PIDS" | xargs -r kill -9
-    fi
-    
-    WAIT_COUNT=0
-    while pgrep -u "$USER" -f "com.docker.backend" > /dev/null; do
-        if [ "$WAIT_COUNT" -gt 10 ]; then
-            log_warn "Backend process did not exit in 10 seconds. Proceeding anyway..."
-            break
+        
+        log_info "Ensuring all Docker processes are stopped..."
+        PIDS=$(pgrep -u "$USER" -f "docker-desktop\|com.docker.backend" | grep -v "^$$\$" || true)
+        if [ -n "$PIDS" ]; then
+            log_warn "Force killing lingering Docker processes for user $USER..."
+            echo "$PIDS" | xargs -r kill -9 || true
         fi
-        log_info "Waiting for backend to exit..."
-        sleep 1
-        WAIT_COUNT=$((WAIT_COUNT + 1))
-    done
+        
+        WAIT_COUNT=0
+        while pgrep -u "$USER" -f "com.docker.backend" > /dev/null; do
+            if [ "$WAIT_COUNT" -gt 10 ]; then
+                log_warn "Backend process did not exit in 10 seconds. Proceeding anyway..."
+                break
+            fi
+            log_info "Waiting for backend to exit..."
+            sleep 1
+            WAIT_COUNT=$((WAIT_COUNT + 1))
+        done
+    else
+        log_info "Docker Desktop was closed. Keeping it closed during update."
+    fi
 fi
 
 # 3. Download and Update
@@ -550,9 +602,11 @@ if [ "$RESTART_BEHAVIOR" = "always" ] || { [ "$RESTART_BEHAVIOR" = "auto" ] && [
     if [ "$EUID" -eq 0 ]; then
         log_warn "Skipping automatic service restart: cannot restart --user systemd services as root."
     else
-        log_info "Restarting Docker Desktop service..."
+        log_info "Reopening Docker Desktop service..."
         systemctl --user start docker-desktop
     fi
+else
+    log_info "Docker Desktop was closed prior to update (or --no-restart specified). Leaving it closed."
 fi
 
 NEW_VERSION=$(rpm -q --queryformat '%{VERSION}' docker-desktop || echo "unknown")
